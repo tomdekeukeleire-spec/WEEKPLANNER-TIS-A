@@ -277,7 +277,10 @@ export default function App() {
 
     const initialDate = taskPayload.date || selectedDate;
     const endDate = taskPayload.endDate || initialDate;
-    const isLeaveOrSickness = taskPayload.subject === 'Verlof' || taskPayload.subject === 'Ziekte';
+    const isLeaveOrSickness =
+      taskPayload.subject === 'Afwezig' ||
+      taskPayload.subject === 'Verlof' ||
+      taskPayload.subject === 'Ziekte';
 
     if (isLeaveOrSickness && !taskPayload.id) {
       const conflicts = tasks.filter(t => {
@@ -472,7 +475,12 @@ export default function App() {
       alert(`❌ Fout bij verwijderen: ${error.message}`);
       setTasks(original);
     } else {
-      if (targetTask && (targetTask.subject === 'Verlof' || targetTask.subject === 'Ziekte')) {
+      if (
+        targetTask &&
+        (targetTask.subject === 'Afwezig' ||
+          targetTask.subject === 'Verlof' ||
+          targetTask.subject === 'Ziekte')
+      ) {
         const hiddenConflicts = original.filter(t => t.teamMemberId === targetTask.teamMemberId && t.date === targetTask.date && t.status === 'cancelled');
         if (hiddenConflicts.length > 0) {
           const hiddenIds = hiddenConflicts.map(h => h.id);
