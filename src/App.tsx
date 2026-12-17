@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { UserSession, Task, Priority, TeamMember } from './types';
 import LoginScreen from './components/LoginScreen';
-import TeamPlanner from './components/TeamPlanner';
+import TeamPlanner, { WorkFromHomeEntry } from './components/TeamPlanner';
 import WeekOverview from './components/WeekOverview';
 import PlannerCanvas from './components/PlannerCanvas';
 import ArchiveScreen from './components/ArchiveScreen';
@@ -9,13 +9,12 @@ import TeamSettingsScreen from './components/TeamSettingsScreen';
 import NieuweTaakModal from './components/NieuweTaakModal';
 import { teamMembers as initialTeamMembers } from './constants';
 import { supabase } from './supabase';
-import { 
-  LogOut, 
-  CalendarDays, 
+import {
+  LogOut,
+  CalendarDays,
   CalendarRange,
-  BarChart3, 
-  Archive, 
-  Settings 
+  Archive,
+  Settings
 } from 'lucide-react';
 
 // ==========================================
@@ -24,7 +23,7 @@ import {
 
 function parseTimeToDecimal(timeStr: string | null | undefined): number {
   if (!timeStr || typeof timeStr !== 'string' || !timeStr.includes(':')) {
-    return 0; 
+    return 0;
   }
   const [hours, minutes] = timeStr.split(':').map(Number);
   return hours + (minutes || 0) / 60;
@@ -56,6 +55,16 @@ function dbToTask(row: any): Task {
   };
 }
 
+function dbToWfh(row: any): WorkFromHomeEntry {
+  return {
+    id: String(row.id),
+    teamMemberId: String(row.team_member_id),
+    workDate: String(row.work_date),
+    startTime: row.start_time || '08:00',
+    endTime: row.end_time || '17:00'
+  };
+}
+
 function taskToDb(task: Partial<Task>): any {
   const row: any = {};
   if (task.id !== undefined) row.id = task.id;
@@ -80,8 +89,9 @@ export default function App() {
   const [session, setSession] = useState<UserSession | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
-  const [teamMembersState, setTeamMembersState] = useState<TeamMember[]>([]); 
-  const [loadingMembers, setLoadingMembers] = useState<boolean>(true); 
+  const [wfhEntries, setWfhEntries] = useState<WorkFromHomeEntry[]>([]);
+  const [teamMembersState, setTeamMembersState] = useState<TeamMember[]>([]);
+  const [loadingMembers, setLoadingMembers] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<'dag' | 'week' | 'analytics' | 'archive' | 'settings'>('dag');
 
   const [selectedDate, setSelectedDate] = useState<string>(() => {
@@ -133,7 +143,7 @@ export default function App() {
 
   // Sync Google Session
   useEffect(() => {
-    if (loadingMembers) return; 
+    if (loadingMembers) return;
 
     const syncUserSession = (sbSession: any) => {
       if (!sbSession?.user) {
@@ -164,7 +174,7 @@ export default function App() {
         if (!dbEmail || typeof dbEmail !== 'string') return false;
         return dbEmail.trim().toLowerCase() === email.trim().toLowerCase();
       });
-      
+
       if (matched) {
         setSession({ memberId: matched.id, name: matched.name, initials: matched.initials, role: 'User' });
         setAuthError(null);
@@ -181,16 +191,24 @@ export default function App() {
     return () => subscription.unsubscribe();
   }, [teamMembersState, loadingMembers]);
 
-  // Tasks Sync
+  // Tasks + Work From Home Sync
   useEffect(() => {
     if (!session) return;
+
     const fetchTasks = async () => {
       const { data } = await supabase.from('tasks').select('*').order('created_at', { ascending: true });
       if (data) setTasks(data.map(dbToTask));
     };
-    fetchTasks();
 
-    const channel = supabase
+    const fetchWfh = async () => {
+      const { data, error } = await supabase.from('work_from_home').select('*');
+      if (!error && data) setWfhEntries(data.map(dbToWfh));
+    };
+
+    fetchTasks();
+    fetchWfh();
+
+    const tasksChannel = supabase
       .channel('public:tasks-all')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, (payload) => {
         if (payload.eventType === 'INSERT') {
@@ -204,7 +222,27 @@ export default function App() {
         }
       }).subscribe();
 
-    return () => { supabase.removeChannel(channel); };
+    const wfhChannel = supabase
+      .channel('public:work-from-home-all')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'work_from_home' }, (payload) => {
+        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+          const mapped = dbToWfh(payload.new);
+          setWfhEntries((prev) => {
+            const exists = prev.some((w) => w.id === mapped.id || (w.teamMemberId === mapped.teamMemberId && w.workDate === mapped.workDate));
+            if (exists) {
+              return prev.map((w) => (w.id === mapped.id || (w.teamMemberId === mapped.teamMemberId && w.workDate === mapped.workDate)) ? mapped : w);
+            }
+            return [...prev, mapped];
+          });
+        } else if (payload.eventType === 'DELETE') {
+          setWfhEntries((prev) => prev.filter((w) => w.id !== String(payload.old.id)));
+        }
+      }).subscribe();
+
+    return () => {
+      supabase.removeChannel(tasksChannel);
+      supabase.removeChannel(wfhChannel);
+    };
   }, [session]);
 
   const handleLogout = async () => {
@@ -212,18 +250,18 @@ export default function App() {
       await supabase.auth.signOut();
       setSession(null);
       setTasks([]);
+      setWfhEntries([]);
     }
   };
 
   const handleAddTaskTrigger = (memberId: string, initialHour?: string, specificDate?: string) => {
     setEditingTask(null);
     const targetId = memberId || (session?.role === 'Superuser' ? teamMembersState[0]?.id : session?.memberId) || '';
-    
-    // Zorg ervoor dat de app overschakelt naar de juiste dag als we vanuit het weekoverzicht klikken
+
     if (specificDate) {
       setSelectedDate(specificDate);
     }
-    
+
     setDefaultTaskMemberId(targetId);
     setDefaultTaskTime(initialHour || '08:00');
     setIsModalOpen(true);
@@ -241,9 +279,6 @@ export default function App() {
     const endDate = taskPayload.endDate || initialDate;
     const isLeaveOrSickness = taskPayload.subject === 'Verlof' || taskPayload.subject === 'Ziekte';
 
-    // -------------------------------------------------------------
-    // LOGICA VOOR VERLOF / ZIEKTE (AUTOMATISCH ANNULLEREN OP DE ACHTERGROND)
-    // -------------------------------------------------------------
     if (isLeaveOrSickness && !taskPayload.id) {
       const conflicts = tasks.filter(t => {
         if (t.teamMemberId !== taskPayload.teamMemberId || t.status !== 'active' || t.date < initialDate || t.date > endDate) {
@@ -259,16 +294,12 @@ export default function App() {
       if (conflicts.length > 0) {
         const conflictIds = conflicts.map(c => c.id);
         setTasks(prev => prev.map(t => conflictIds.includes(t.id) ? { ...t, status: 'cancelled' as any } : t));
-        
-        // FOUTAFHANDELING TOEGEVOEGD
+
         const { error } = await supabase.from('tasks').update({ status: 'cancelled' }).in('id', conflictIds);
         if (error) alert(`Database fout (Annuleren): ${error.message}`);
       }
     }
 
-    // -------------------------------------------------------------
-    // LOGICA VOOR REGULIERE CONFLICT RESOLUTIE (SPLITSEN OF VERVANGEN)
-    // -------------------------------------------------------------
     if (taskPayload.conflictResolution && taskPayload.conflictTaskId) {
       const confId = taskPayload.conflictTaskId;
       const targetOldTask = tasks.find(t => t.id === confId);
@@ -278,7 +309,7 @@ export default function App() {
           setTasks(prev => prev.filter(t => t.id !== confId));
           const { error } = await supabase.from('tasks').delete().eq('id', confId);
           if (error) alert(`Database fout (Overschrijven): ${error.message}`);
-        } 
+        }
         else if (taskPayload.conflictResolution === 'split') {
           const oldStart = targetOldTask.startTime;
           const oldEnd = targetOldTask.endTime;
@@ -303,9 +334,6 @@ export default function App() {
       }
     }
 
-    // =============================================================
-    // VOLG DE REGULIERE OPSLAGKETEN (EXPLICIETE FOUTAFHANDELING)
-    // =============================================================
     if (taskPayload.id) {
       const index = tasks.findIndex(t => t.id === taskPayload.id);
       if (index === -1) return;
@@ -313,7 +341,6 @@ export default function App() {
       const updatedTask = { ...original, ...taskPayload } as Task;
       setTasks(prev => { const c = [...prev]; c[index] = updatedTask; return c; });
 
-      // FIX: Check error op Update
       const { error } = await supabase.from('tasks').update(taskToDb(updatedTask)).eq('id', updatedTask.id);
       if (error) {
         alert(`❌ Fout bij updaten in database: ${error.message}`);
@@ -322,7 +349,6 @@ export default function App() {
 
     } else {
       if (endDate && endDate !== initialDate) {
-        // Meerdere dagen logica (ingekort voor leesbaarheid)
         const generatedTasks: Task[] = [];
         const dbRows: any[] = [];
         const [sY, sM, sD] = initialDate.split('-').map(Number);
@@ -353,14 +379,13 @@ export default function App() {
             generatedTasks.push(newTask);
             dbRows.push(taskToDb(newTask));
           }
-          current.setDate(current.getDate() + 1); 
+          current.setDate(current.getDate() + 1);
         }
 
         if (generatedTasks.length === 0) return alert('De geselecteerde periode bevat geen werkdagen!');
 
         setTasks(prev => [...prev, ...generatedTasks]);
-        
-        // FIX: Check error op Multi-Insert
+
         const { error } = await supabase.from('tasks').insert(dbRows);
         if (error) {
           alert(`❌ Database fout (Periode): ${error.message}`);
@@ -371,7 +396,6 @@ export default function App() {
         }
 
       } else if (taskPayload.repeatWeekly) {
-         // Wekelijkse herhaling logica
         const targetYear = new Date(initialDate).getFullYear();
         const generatedTasks: Task[] = [];
         const dbRows: any[] = [];
@@ -398,8 +422,7 @@ export default function App() {
         }
 
         setTasks(prev => [...prev, ...generatedTasks]);
-        
-        // FIX: Check error op Multi-Insert Wekelijks
+
         const { error } = await supabase.from('tasks').insert(dbRows);
         if (error) {
           alert(`❌ Database fout (Wekelijks): ${error.message}`);
@@ -410,7 +433,6 @@ export default function App() {
         }
 
       } else {
-        // ENKELE TAAK AANMAKEN
         const newId = Math.random().toString(36).substring(2, 9);
         const newTask: Task = {
           id: newId,
@@ -427,8 +449,7 @@ export default function App() {
           status: 'active'
         };
         setTasks(prev => [...prev, newTask]);
-        
-        // FIX: Check error op Single Insert!
+
         const { error } = await supabase.from('tasks').insert([taskToDb(newTask)]);
         if (error) {
           alert(`❌ De database weigert deze taak! Reden: ${error.message}`);
@@ -442,12 +463,11 @@ export default function App() {
     setIsModalOpen(false);
     const targetTask = tasks.find(t => t.id === taskId);
     const original = [...tasks];
-    
+
     setTasks(prev => prev.filter(t => t.id !== taskId));
 
-    // FIX: Check error op Delete
     const { error } = await supabase.from('tasks').delete().eq('id', taskId);
-    
+
     if (error) {
       alert(`❌ Fout bij verwijderen: ${error.message}`);
       setTasks(original);
@@ -493,7 +513,20 @@ export default function App() {
       </header>
 
       <main className="flex-1 w-full px-6 py-6">
-        {activeTab === 'dag' ? <TeamPlanner tasks={tasks} onAddTask={handleAddTaskTrigger} onEditTask={handleEditTaskTrigger} selectedDate={selectedDate} setSelectedDate={setSelectedDate} searchTerm={searchTerm} setSearchTerm={setSearchTerm} activeUsers={[]} teamMembers={teamMembersState} />
+        {activeTab === 'dag' ? (
+          <TeamPlanner
+            tasks={tasks}
+            wfhEntries={wfhEntries}
+            onAddTask={handleAddTaskTrigger}
+            onEditTask={handleEditTaskTrigger}
+            selectedDate={selectedDate}
+            setSelectedDate={setSelectedDate}
+            searchTerm={searchTerm}
+            setSearchTerm={setSearchTerm}
+            activeUsers={[]}
+            teamMembers={teamMembersState}
+          />
+        )
         : activeTab === 'week' ? <WeekOverview tasks={tasks} teamMembers={teamMembersState} selectedDate={selectedDate} setSelectedDate={setSelectedDate} onEditTask={handleEditTaskTrigger} onAddTask={handleAddTaskTrigger} />
         : activeTab === 'analytics' ? <PlannerCanvas tasks={tasks} teamMembers={teamMembersState} />
         : activeTab === 'archive' ? <ArchiveScreen tasks={tasks} teamMembers={teamMembersState} onEditTask={handleEditTaskTrigger} />
