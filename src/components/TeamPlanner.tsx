@@ -1,11 +1,20 @@
 import { Task, TeamMember, Priority } from '../types';
-import { Calendar, Search, Plus, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Search, Plus, ChevronLeft, ChevronRight } from 'lucide-react';
+
+export interface WorkFromHomeEntry {
+  id: string;
+  teamMemberId: string;
+  workDate: string;
+  startTime: string;
+  endTime: string;
+}
 
 interface TeamPlannerProps {
   tasks: Task[];
+  wfhEntries?: WorkFromHomeEntry[];
   onAddTask: (memberId: string, initialHour?: string) => void;
   onEditTask: (task: Task) => void;
-  selectedDate: string; 
+  selectedDate: string;
   setSelectedDate: (date: string) => void;
   searchTerm: string;
   setSearchTerm: (term: string) => void;
@@ -24,7 +33,7 @@ function formatLongDate(dateStr: string): string {
   if (isNaN(d.getTime())) return dateStr;
   const dagen = ['Zondag', 'Maandag', 'Dinsdag', 'Woensdag', 'Donderdag', 'Vrijdag', 'Zaterdag'];
   const maanden = ['jan', 'feb', 'mrt', 'apr', 'mei', 'jun', 'jul', 'aug', 'sep', 'okt', 'nov', 'dec'];
-  
+
   d.setHours(0, 0, 0, 0);
   d.setDate(d.getDate() + 3 - (d.getDay() + 6) % 7);
   const week1 = new Date(d.getFullYear(), 0, 4);
@@ -37,6 +46,7 @@ const HOURS = [8, 9, 10, 11, 12, 13, 14, 15, 16];
 
 export default function TeamPlanner({
   tasks,
+  wfhEntries = [],
   onAddTask,
   onEditTask,
   selectedDate,
@@ -55,14 +65,23 @@ export default function TeamPlanner({
     setSelectedDate(`${yyyy}-${mm}-${dd}`);
   };
 
-  const filteredMembers = teamMembers.filter(m => 
+  const filteredMembers = teamMembers.filter(m =>
     m.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
     m.initials.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
+  const isHourWorkFromHome = (memberId: string, hour: number): boolean => {
+    return wfhEntries.some(w => {
+      if (String(w.teamMemberId) !== String(memberId) || w.workDate !== selectedDate) return false;
+      const startDec = parseTimeToDecimal(w.startTime);
+      const endDec = parseTimeToDecimal(w.endTime);
+      return startDec < hour + 1 && endDec > hour;
+    });
+  };
+
   return (
     <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden flex flex-col font-sans text-slate-900">
-      
+
       {/* BOVENBALK */}
       <div className="p-3 bg-white border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 select-none">
         <div className="flex items-center bg-slate-100 border border-slate-200 rounded-lg p-1">
@@ -87,7 +106,7 @@ export default function TeamPlanner({
 
       <div className="overflow-x-auto w-full">
         <div className="min-w-[1100px] w-full">
-          
+
           <div className="grid grid-cols-12 bg-slate-50/70 border-b border-slate-100 text-[11px] font-bold text-slate-400 tracking-wider uppercase select-none">
             <div className="col-span-2 py-3 pl-4 border-r border-slate-100 flex items-center">Teamlid</div>
             <div className="col-span-10 relative h-10">
@@ -95,7 +114,7 @@ export default function TeamPlanner({
                 let transformStyle = 'translateX(-50%)';
                 if (h === 8) transformStyle = 'translateX(6px)';
                 if (h === 17) transformStyle = 'translateX(calc(-100% - 6px))';
-                
+
                 return (
                   <div
                     key={`head-h-${h}`}
@@ -114,13 +133,12 @@ export default function TeamPlanner({
 
           <div className="divide-y divide-slate-100 bg-white">
             {filteredMembers.map(member => {
-              // CRUCIALE FIX: String(...) rondom BEIDE variabelen maakt van '6' === 6 altijd WAAR!
               const memberTasks = tasks.filter(t => String(t.teamMemberId) === String(member.id) && t.date === selectedDate);
               const activeCount = memberTasks.filter(t => t.status === 'active').length;
 
               return (
                 <div key={member.id} className="grid grid-cols-12 items-center group hover:bg-slate-50/30 transition-colors">
-                  
+
                   <div className="col-span-2 py-3 pl-4 pr-2 border-r border-slate-100 flex items-center gap-3 select-none">
                     <div className={`w-9 h-9 rounded-lg text-white font-black text-xs flex items-center justify-center shadow-sm shrink-0 ${member.color || 'bg-blue-600'}`}>
                       {member.initials}
@@ -134,25 +152,32 @@ export default function TeamPlanner({
                   </div>
 
                   <div className="col-span-10 h-14 relative bg-transparent grid grid-cols-9 divide-x divide-slate-100/70">
-                    {HOURS.map((h) => (
-                      <div 
-                        key={`cell-${member.id}-${h}`} 
-                        onClick={() => onAddTask(member.id, `${String(h).padStart(2, '0')}:00`)}
-                        className="h-full hover:bg-blue-50/20 cursor-pointer transition-colors"
-                      />
-                    ))}
+                    {HOURS.map((h) => {
+                      const isWfh = isHourWorkFromHome(member.id, h);
+                      return (
+                        <div
+                          key={`cell-${member.id}-${h}`}
+                          onClick={() => onAddTask(member.id, `${String(h).padStart(2, '0')}:00`)}
+                          className={`h-full cursor-pointer transition-colors ${
+                            isWfh
+                              ? 'bg-slate-100 hover:bg-slate-200/70'
+                              : 'bg-transparent hover:bg-blue-50/20'
+                          }`}
+                        />
+                      );
+                    })}
 
                     {memberTasks.map(task => {
                       const tDecStart = parseTimeToDecimal(task.startTime);
                       const tDecEnd = parseTimeToDecimal(task.endTime);
-                      
+
                       const leftPercent = ((tDecStart - 8) / 9) * 100;
                       const widthPercent = ((tDecEnd - tDecStart) / 9) * 100;
 
-                      let colorClass = 'bg-amber-500 text-white border-amber-600'; 
-                      if (task.priority === Priority.CRITICAL) colorClass = 'bg-rose-600 text-white border-rose-750'; 
-                      if (task.priority === Priority.HIGH) colorClass = 'bg-orange-600 text-white border-orange-750'; 
-                      if (task.priority === Priority.LOW) colorClass = 'bg-emerald-500 text-white border-emerald-650'; 
+                      let colorClass = 'bg-amber-500 text-white border-amber-600';
+                      if (task.priority === Priority.CRITICAL) colorClass = 'bg-rose-600 text-white border-rose-750';
+                      if (task.priority === Priority.HIGH) colorClass = 'bg-orange-600 text-white border-orange-750';
+                      if (task.priority === Priority.LOW) colorClass = 'bg-emerald-500 text-white border-emerald-650';
 
                       if (task.subject === 'Verlof') colorClass = 'bg-rose-600 text-white border-rose-700';
                       if (task.subject === 'Ziekte') colorClass = 'bg-purple-600 text-white border-purple-700';
@@ -162,8 +187,8 @@ export default function TeamPlanner({
                         ? 'bg-slate-200 border-slate-400 text-slate-700 opacity-95 line-through'
                         : colorClass;
 
-                      const topOffset = isCancelled 
-                        ? 'top-[20px] h-[34px] z-20 shadow-md' 
+                      const topOffset = isCancelled
+                        ? 'top-[20px] h-[34px] z-20 shadow-md'
                         : 'top-[2px] h-[34px] z-10 shadow-sm';
 
                       return (
@@ -199,16 +224,16 @@ export default function TeamPlanner({
             <div className="col-span-2 py-3 pl-4 text-[10px] font-black text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
               <span>🔒 Totaal Schematisch</span>
             </div>
-            
+
             <div className="col-span-10 grid grid-cols-9 h-12 divide-x divide-slate-100">
               {HOURS.map(h => {
                 const activeTasksInHour = new Set(
-                  tasks.filter(t => 
+                  tasks.filter(t =>
                     t.date === selectedDate &&
-                    t.status === 'active' && 
+                    t.status === 'active' &&
                     parseTimeToDecimal(t.startTime) < h + 1 &&
                     parseTimeToDecimal(t.endTime) > h
-                  ).map(t => String(t.teamMemberId)) // Filtert op unieke personen!
+                  ).map(t => String(t.teamMemberId))
                 ).size;
 
                 let badgeColor = 'bg-blue-50 text-blue-600 ring-blue-500/10';
