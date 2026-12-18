@@ -1,7 +1,7 @@
 import { useState } from 'react';
 
 interface TvhLogoProps {
-/ Optionele extra CSS-klassen voor maatvoering en positionering */
+/* Optionele extra CSS-klassen voor maatvoering en positionering */
 className?: string;
 }
 
