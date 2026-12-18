@@ -173,4 +173,206 @@ export default function TeamPlanner({
               {[8, 9, 10, 11, 12, 13, 14, 15, 16, 17].map(h => {
                 let transformStyle = 'translateX(-50%)';
                 if (h === 8) transformStyle = 'translateX(6px)';
-                if (h === 17) transformStyle = 'translateX(calc(-100% - 6px))
+                if (h === 17) transformStyle = 'translateX(calc(-100% - 6px))';
+
+                return (
+                  <div
+                    key={`head-h-${h}`}
+                    className="absolute top-0 flex items-center font-mono h-full"
+                    style={{
+                      left: `${((h - 8) / 9) * 100}%`,
+                      transform: transformStyle
+                    }}
+                  >
+                    {String(h).padStart(2, '0')}:00
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="divide-y divide-slate-100 bg-white">
+            {filteredMembers.map(member => {
+              const memberTasks = tasks.filter(t => String(t.teamMemberId) === String(member.id) && t.date === selectedDate);
+              const activeCount = memberTasks.filter(t => t.status === 'active').length;
+              const roleLabel = (member as any).role_label;
+              const hasPermanentie = permanentie && String(permanentie.assignedMemberId) === String(member.id);
+              const avatarColor = (member.color || '').split(' ')[0] || 'bg-indigo-600';
+              const avatarInitials = member.initials || (member.name.toLowerCase().includes('bart vanneste') ? 'BT' : '?');
+
+              return (
+                <div key={member.id} className="grid grid-cols-12 items-center group hover:bg-slate-50/30 transition-colors">
+
+                  <div className="col-span-2 py-3 pl-4 pr-2 border-r border-slate-100 flex items-center gap-3 select-none">
+                    <div className={`w-9 h-9 rounded-lg text-white font-black text-xs flex items-center justify-center shadow-sm shrink-0 ${avatarColor}`}>
+                      {avatarInitials}
+                    </div>
+                    <div className="truncate">
+                      <div className="flex items-center gap-1.5">
+                        <h4 className="text-xs font-bold text-slate-800 truncate leading-tight">{member.name}</h4>
+                      </div>
+                      <div className="flex items-center gap-1.5 mt-0.5">
+                        {roleLabel && (
+                          <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded border border-slate-200">
+                            {roleLabel}
+                          </span>
+                        )}
+                        <p className="text-[10px] font-medium text-slate-400 font-mono leading-tight">
+                          {activeCount} {activeCount === 1 ? 'taak' : 'taken'}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="col-span-10 h-14 relative bg-transparent grid grid-cols-9 divide-x divide-slate-100/70">
+                    {HOURS.map((h) => {
+                      const isWfh = isHourWorkFromHome(member.id, h);
+                      return (
+                        <div
+                          key={`cell-${member.id}-${h}`}
+                          onClick={() => onAddTask(member.id, `${String(h).padStart(2, '0')}:00`)}
+                          className={`h-full cursor-pointer transition-colors ${
+                            isWfh
+                              ? 'bg-slate-100 hover:bg-slate-200/70'
+                              : 'bg-transparent hover:bg-blue-50/20'
+                          }`}
+                        />
+                      );
+                    })}
+
+                    {memberTasks.map(task => {
+                      const tDecStart = parseTimeToDecimal(task.startTime);
+                      const tDecEnd = parseTimeToDecimal(task.endTime);
+
+                      const leftPercent = ((tDecStart - 8) / 9) * 100;
+                      const widthPercent = ((tDecEnd - tDecStart) / 9) * 100;
+
+                      let colorClass = 'bg-amber-500 text-white border-amber-600';
+                      if (task.priority === Priority.CRITICAL) colorClass = 'bg-rose-600 text-white border-rose-750';
+                      if (task.priority === Priority.HIGH) colorClass = 'bg-orange-600 text-white border-orange-750';
+                      if (task.priority === Priority.LOW) colorClass = 'bg-emerald-500 text-white border-emerald-650';
+
+                      if (task.subject === 'Afwezig' || task.subject === 'Verlof') colorClass = 'bg-rose-600 text-white border-rose-700';
+                      if (task.subject === 'Ziekte') colorClass = 'bg-purple-600 text-white border-purple-700';
+
+                      const isCancelled = task.status === 'cancelled';
+                      const finalColorStyle = isCancelled
+                        ? 'bg-slate-200 border-slate-400 text-slate-700 opacity-95 line-through'
+                        : colorClass;
+
+                      const topOffset = isCancelled
+                        ? 'top-[20px] h-[34px] z-20 shadow-md'
+                        : 'top-[2px] h-[34px] z-10 shadow-sm';
+
+                      return (
+                        <div
+                          key={task.id}
+                          onClick={(e) => { e.stopPropagation(); onEditTask(task); }}
+                          style={{ left: `${leftPercent}%`, width: `${widthPercent}%` }}
+                          className={`absolute ${topOffset} border ${finalColorStyle} rounded-md px-2 flex flex-col justify-center transition-all cursor-pointer select-none overflow-hidden group/item`}
+                        >
+                          <div className="flex items-center justify-between gap-1 w-full">
+                            <span className="text-[10px] font-black uppercase tracking-wider opacity-90 truncate block leading-none mt-px">
+                              {isCancelled ? '[GEANNULEERD] ' : ''}{task.subject || 'TODO'}
+                            </span>
+                            <span className="text-[9px] font-mono font-bold opacity-75 shrink-0 leading-none mt-px">
+                              {task.startTime}-{task.endTime}
+                            </span>
+                          </div>
+                          {task.description && task.description !== task.subject && (
+                            <p className="text-[10px] font-medium opacity-90 truncate leading-none mt-1">
+                              {task.description}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {/* ZWART PERMANENTIE-BLOKJE MET WITTE TEKST (16:00-17:00, VR 16:00-16:30) */}
+                    {hasPermanentie && permanentie && (() => {
+                      const pStart = parseTimeToDecimal(permanentie.startTime);
+                      const pEnd = parseTimeToDecimal(permanentie.endTime);
+                      const leftPercent = ((pStart - 8) / 9) * 100;
+                      const widthPercent = ((pEnd - pStart) / 9) * 100;
+                      const subtitle = permanentie.note
+                        ? permanentie.note
+                        : permanentie.isOverridden && originalPermMember
+                        ? `Permanentie overgenomen van ${originalPermMember.name}`
+                        : '';
+
+                      return (
+                        <div
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (onOpenPermanentieModal) onOpenPermanentieModal(selectedDate);
+                          }}
+                          title={
+                            subtitle
+                              ? `PERMANENTIE (${permanentie.startTime}-${permanentie.endTime}) — ${subtitle}`
+                              : `PERMANENTIE (${permanentie.startTime}-${permanentie.endTime}) — Klik om te wisselen`
+                          }
+                          style={{ left: `${leftPercent}%`, width: `${widthPercent}%` }}
+                          className={`absolute top-[18px] h-[34px] z-30 rounded-md px-2 flex flex-col justify-center cursor-pointer select-none overflow-hidden shadow-md border transition-all ${
+                            permanentieConflict
+                              ? 'bg-slate-950 text-white border-rose-500 ring-2 ring-rose-500'
+                              : 'bg-slate-950 hover:bg-slate-800 text-white border-slate-800'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1 w-full">
+                            <span className="text-[10px] font-black uppercase tracking-wider truncate block leading-none">
+                              {permanentieConflict ? '⚠️ ' : ''}PERMANENTIE
+                            </span>
+                            <span className="text-[8px] font-mono font-bold opacity-80 shrink-0 leading-none">
+                              {permanentie.startTime}-{permanentie.endTime}
+                            </span>
+                          </div>
+                          {subtitle && (
+                            <p className="text-[9px] font-medium text-slate-200 truncate leading-none mt-1">
+                              {subtitle}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-12 bg-slate-50 border-t border-b border-slate-100 items-center select-none">
+            <div className="col-span-2 py-3 pl-4 text-[10px] font-black text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
+              <span>🔒 Totaal Schematisch</span>
+            </div>
+
+            <div className="col-span-10 grid grid-cols-9 h-12 divide-x divide-slate-100">
+              {HOURS.map(h => {
+                const activeTasksInHour = new Set(
+                  tasks.filter(t =>
+                    t.date === selectedDate &&
+                    t.status === 'active' &&
+                    parseTimeToDecimal(t.startTime) < h + 1 &&
+                    parseTimeToDecimal(t.endTime) > h
+                  ).map(t => String(t.teamMemberId))
+                ).size;
+
+                let badgeColor = 'bg-blue-50 text-blue-600 ring-blue-500/10';
+                if (activeTasksInHour >= 5) badgeColor = 'bg-rose-50 text-rose-600 ring-rose-500/10';
+                else if (activeTasksInHour >= 3) badgeColor = 'bg-amber-50 text-amber-600 ring-rose-500/10';
+
+                return (
+                  <div key={`total-h-${h}`} className="h-full flex items-center justify-center bg-transparent">
+                    <span className={`w-7 h-7 rounded font-mono font-bold text-[11px] flex items-center justify-center ring-1 ring-inset ${badgeColor}`}>
+                      {activeTasksInHour}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </div>
+  );
+}
