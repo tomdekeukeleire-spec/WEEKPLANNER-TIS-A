@@ -1,5 +1,13 @@
 import { useState, useEffect, useRef } from 'react';
 import { UserSession, Task, Priority, TeamMember } from './types';
+import {
+  PermanentieRotation,
+  PermanentieOverride,
+  PermanentieConflict,
+  getPermanentieForDate,
+  getPermanentieConflictForDate,
+  getCurrentWeekWeekdays
+} from './permanentie';
 import LoginScreen from './components/LoginScreen';
 import TeamPlanner, { WorkFromHomeEntry } from './components/TeamPlanner';
 import WeekOverview from './components/WeekOverview';
@@ -14,12 +22,11 @@ import {
   CalendarDays,
   CalendarRange,
   Archive,
-  Settings
+  Settings,
+  AlertTriangle,
+  Shield,
+  X
 } from 'lucide-react';
-
-// ==========================================
-// SCHONE EN VEILIGE HULPFUNCTIES
-// ==========================================
 
 function parseTimeToDecimal(timeStr: string | null | undefined): number {
   if (!timeStr || typeof timeStr !== 'string' || !timeStr.includes(':')) {
@@ -65,6 +72,26 @@ function dbToWfh(row: any): WorkFromHomeEntry {
   };
 }
 
+function dbToRotation(row: any): PermanentieRotation {
+  return {
+    id: String(row.id),
+    effectiveFrom: String(row.effective_from),
+    memberIds: Array.isArray(row.member_ids) ? row.member_ids.map(String) : [],
+    anchorMemberId: String(row.anchor_member_id),
+    note: row.note || undefined
+  };
+}
+
+function dbToOverride(row: any): PermanentieOverride {
+  return {
+    workDate: String(row.work_date),
+    originalMemberId: String(row.original_member_id),
+    assignedMemberId: String(row.assigned_member_id),
+    note: row.note || undefined,
+    updatedBy: row.updated_by || undefined
+  };
+}
+
 function taskToDb(task: Partial<Task>): any {
   const row: any = {};
   if (task.id !== undefined) row.id = task.id;
@@ -82,14 +109,13 @@ function taskToDb(task: Partial<Task>): any {
   return row;
 }
 
-// ==========================================
-// HOOFD COMPONENT
-// ==========================================
 export default function App() {
   const [session, setSession] = useState<UserSession | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [wfhEntries, setWfhEntries] = useState<WorkFromHomeEntry[]>([]);
+  const [rotations, setRotations] = useState<PermanentieRotation[]>([]);
+  const [overrides, setOverrides] = useState<PermanentieOverride[]>([]);
   const [teamMembersState, setTeamMembersState] = useState<TeamMember[]>([]);
   const [loadingMembers, setLoadingMembers] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<'dag' | 'week' | 'analytics' | 'archive' | 'settings'>('dag');
@@ -110,34 +136,56 @@ export default function App() {
   const [notification, setNotification] = useState<string | null>(null);
   const notificationTimeoutRef = useRef<number | null>(null);
 
+  // Permanentie wissel-modal state
+  const [permModalDate, setPermModalDate] = useState<string | null>(null);
+  const [permSelectedMemberId, setPermSelectedMemberId] = useState<string>('');
+  const [permNote, setPermNote] = useState<string>('');
+  const [savingPerm, setSavingPerm] = useState<boolean>(false);
+
+  // Tijdelijk wegklikken van lopende-week-conflictmelding (komt terug bij refresh of nieuw conflict)
+  const [dismissedConflictKeys, setDismissedConflictKeys] = useState<string[]>([]);
+
   const triggerNotification = (msg: string) => {
     if (notificationTimeoutRef.current) window.clearTimeout(notificationTimeoutRef.current);
     setNotification(msg);
     notificationTimeoutRef.current = window.setTimeout(() => setNotification(null), 4000);
   };
 
-  // Sync Team Members
-  useEffect(() => {
-    const fetchTeamMembers = async () => {
-      try {
-        const { data, error } = await supabase
-          .from('team_members')
-          .select('*')
-          .order('created_at', { ascending: true });
+  const fetchTeamMembers = async () => {
+    try {
+      const { data, error } = await supabase
+        .from('team_members')
+        .select('*')
+        .order('created_at', { ascending: true });
 
-        if (error) {
-          setTeamMembersState(initialTeamMembers);
-        } else if (data && data.length > 0) {
-          setTeamMembersState(data);
-        } else {
-          setTeamMembersState(initialTeamMembers);
-        }
-      } catch (err) {
+      if (error) {
         setTeamMembersState(initialTeamMembers);
-      } finally {
-        setLoadingMembers(false);
+      } else if (data && data.length > 0) {
+        setTeamMembersState(data);
+      } else {
+        setTeamMembersState(initialTeamMembers);
       }
-    };
+    } catch {
+      setTeamMembersState(initialTeamMembers);
+    } finally {
+      setLoadingMembers(false);
+    }
+  };
+
+  const fetchRotations = async () => {
+    const { data, error } = await supabase
+      .from('permanentie_rotations')
+      .select('*')
+      .order('effective_from', { ascending: true });
+    if (!error && data) setRotations(data.map(dbToRotation));
+  };
+
+  const fetchOverrides = async () => {
+    const { data, error } = await supabase.from('permanentie_overrides').select('*');
+    if (!error && data) setOverrides(data.map(dbToOverride));
+  };
+
+  useEffect(() => {
     fetchTeamMembers();
   }, []);
 
@@ -155,25 +203,35 @@ export default function App() {
       const email = user.email || '';
       const fullName = user.user_metadata?.full_name || user.user_metadata?.name || 'Teamlid';
 
-      const isTom = email.toLowerCase().includes('tom.de.keukeleire') || fullName.toLowerCase().includes('tom de keukeleire');
-      const isBart = email.toLowerCase().includes('bart.vanneste') || fullName.toLowerCase().includes('bart vanneste');
-
-      if (isTom) {
-        setSession({ memberId: 'tom-id', name: 'Tom De Keukeleire', initials: 'TDK', role: 'Superuser' });
-        setAuthError(null);
-        return;
-      }
-      if (isBart) {
-        setSession({ memberId: 'bart-id', name: 'Bart Vanneste', initials: 'BVE', role: 'Superuser' });
-        setAuthError(null);
-        return;
-      }
-
       const matched = teamMembersState.find(m => {
         const dbEmail = (m as any).email;
         if (!dbEmail || typeof dbEmail !== 'string') return false;
         return dbEmail.trim().toLowerCase() === email.trim().toLowerCase();
       });
+
+      const isTom = email.toLowerCase().includes('tom.de.keukeleire') || fullName.toLowerCase().includes('tom de keukeleire');
+      const isBart = email.toLowerCase().includes('bart.vanneste') || fullName.toLowerCase().includes('bart vanneste');
+
+      if (isTom) {
+        setSession({
+          memberId: matched?.id || '6',
+          name: 'Tom De Keukeleire',
+          initials: matched?.initials || 'FIF',
+          role: 'Superuser'
+        });
+        setAuthError(null);
+        return;
+      }
+      if (isBart) {
+        setSession({
+          memberId: matched?.id || '16',
+          name: 'Bart Vanneste',
+          initials: matched?.initials || 'BT',
+          role: 'Superuser'
+        });
+        setAuthError(null);
+        return;
+      }
 
       if (matched) {
         setSession({ memberId: matched.id, name: matched.name, initials: matched.initials, role: 'User' });
@@ -191,7 +249,7 @@ export default function App() {
     return () => subscription.unsubscribe();
   }, [teamMembersState, loadingMembers]);
 
-  // Tasks + Work From Home Sync
+  // Tasks + Work From Home + Permanentie Sync
   useEffect(() => {
     if (!session) return;
 
@@ -207,6 +265,8 @@ export default function App() {
 
     fetchTasks();
     fetchWfh();
+    fetchRotations();
+    fetchOverrides();
 
     const tasksChannel = supabase
       .channel('public:tasks-all')
@@ -239,11 +299,92 @@ export default function App() {
         }
       }).subscribe();
 
+    const permOverridesChannel = supabase
+      .channel('public:perm-overrides-all')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'permanentie_overrides' }, () => {
+        fetchOverrides();
+      }).subscribe();
+
+    const permRotationsChannel = supabase
+      .channel('public:perm-rotations-all')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'permanentie_rotations' }, () => {
+        fetchRotations();
+      }).subscribe();
+
     return () => {
       supabase.removeChannel(tasksChannel);
       supabase.removeChannel(wfhChannel);
+      supabase.removeChannel(permOverridesChannel);
+      supabase.removeChannel(permRotationsChannel);
     };
   }, [session]);
+
+  const handleOpenPermanentieModal = (dateStr: string) => {
+    const current = getPermanentieForDate(dateStr, rotations, overrides);
+    if (!current) return;
+    setPermModalDate(dateStr);
+    setPermSelectedMemberId(current.assignedMemberId);
+    setPermNote(current.note || '');
+  };
+
+  const handlePermMemberSelectChange = (newMemberId: string) => {
+    setPermSelectedMemberId(newMemberId);
+    if (!permModalDate) return;
+    const current = getPermanentieForDate(permModalDate, rotations, overrides);
+    if (!current) return;
+    const origMember = teamMembersState.find((m) => String(m.id) === String(current.originalMemberId));
+    if (String(newMemberId) !== String(current.originalMemberId)) {
+      setPermNote(`Permanentie overgenomen van ${origMember?.name || 'collega'}`);
+    } else {
+      setPermNote('');
+    }
+  };
+
+  const handleSavePermanentieOverride = async () => {
+    if (!permModalDate) return;
+    const current = getPermanentieForDate(permModalDate, rotations, overrides);
+    if (!current) return;
+
+    setSavingPerm(true);
+    try {
+      // Als teruggezet naar de oorspronkelijke persoon zonder notitie -> verwijder override
+      if (String(permSelectedMemberId) === String(current.originalMemberId) && !permNote.trim()) {
+        const { error } = await supabase
+          .from('permanentie_overrides')
+          .delete()
+          .eq('work_date', permModalDate);
+        if (error) alert(`Fout bij herstellen permanentie: ${error.message}`);
+      } else {
+        const origMember = teamMembersState.find((m) => String(m.id) === String(current.originalMemberId));
+        const finalNote =
+          permNote.trim() ||
+          (String(permSelectedMemberId) !== String(current.originalMemberId)
+            ? `Permanentie overgenomen van ${origMember?.name || 'collega'}`
+            : null);
+
+        const { error } = await supabase
+          .from('permanentie_overrides')
+          .upsert(
+            {
+              work_date: permModalDate,
+              original_member_id: current.originalMemberId,
+              assigned_member_id: permSelectedMemberId,
+              note: finalNote,
+              updated_by: session?.name || 'User',
+              updated_at: new Date().toISOString()
+            },
+            { onConflict: 'work_date' }
+          );
+        if (error) alert(`Fout bij opslaan overname: ${error.message}`);
+      }
+
+      await fetchOverrides();
+      setPermModalDate(null);
+      triggerNotification(`🛡️ Permanentie voor ${permModalDate} bijgewerkt!`);
+    } finally {
+      setSavingPerm(false);
+    }
+  };
 
   const handleLogout = async () => {
     if (confirm('Weet u zeker dat u wilt afmelden?')) {
@@ -496,6 +637,30 @@ export default function App() {
   if (authError) return <div className="min-h-screen bg-slate-50 flex flex-col justify-center py-12"><div className="sm:mx-auto w-full max-w-md bg-white py-8 px-4 shadow rounded-lg text-center"><p className="text-xs text-slate-500 mb-6">{authError}</p></div></div>;
   if (!session) return <LoginScreen />;
 
+  // Permanentie voor de huidig geselecteerde dag
+  const selectedDayPermanentie = getPermanentieForDate(selectedDate, rotations, overrides);
+  const selectedDayConflict = getPermanentieConflictForDate(
+    selectedDate,
+    rotations,
+    overrides,
+    tasks,
+    teamMembersState
+  );
+
+  // Check op conflicten in de LOPENDE week (voor iedereen zichtbaar tot overgenomen)
+  const currentWeekDays = getCurrentWeekWeekdays();
+  const currentWeekConflicts: PermanentieConflict[] = currentWeekDays
+    .map((d) => getPermanentieConflictForDate(d, rotations, overrides, tasks, teamMembersState))
+    .filter((c): c is PermanentieConflict => c !== null)
+    .filter((c) => !dismissedConflictKeys.includes(`${c.date}-${c.memberId}`));
+
+  const modalPermAssignment = permModalDate
+    ? getPermanentieForDate(permModalDate, rotations, overrides)
+    : null;
+  const modalOriginalMember = modalPermAssignment
+    ? teamMembersState.find((m) => String(m.id) === String(modalPermAssignment.originalMemberId))
+    : null;
+
   return (
     <div id="app-workspace" className="min-h-screen bg-slate-50 flex flex-col justify-between font-sans text-slate-900">
       {notification && (
@@ -520,11 +685,59 @@ export default function App() {
         </div>
       </header>
 
+      {/* WAARSCHUWINGSBANNER BIJ PERMANENTIE-CONFLICT IN DE LOPENDE WEEK */}
+      {currentWeekConflicts.length > 0 && (
+        <div className="bg-rose-600 text-white px-6 py-3 shadow-md z-30">
+          <div className="max-w-7xl mx-auto flex flex-col gap-2">
+            {currentWeekConflicts.map((conf) => {
+              const key = `${conf.date}-${conf.memberId}`;
+              return (
+                <div key={key} className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2.5 font-semibold">
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-amber-200" />
+                    <span>
+                      <strong className="uppercase tracking-wide">
+                        {conf.kind === 'FULL' ? 'Permanentie-conflict deze week:' : 'Mogelijk permanentie-conflict (halve dag):'}
+                      </strong>{' '}
+                      <strong>{conf.memberName}</strong> staat op permanentie op <strong>{conf.date}</strong> ({conf.startTime}–{conf.endTime}), maar staat geregistreerd als <em>{conf.leaveDescription}</em>.
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedDate(conf.date);
+                        setActiveTab('dag');
+                        handleOpenPermanentieModal(conf.date);
+                      }}
+                      className="bg-slate-950 hover:bg-slate-800 text-white font-bold px-3 py-1.5 rounded-lg cursor-pointer transition-colors"
+                    >
+                      Nu overnemen / wisselen
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDismissedConflictKeys((prev) => [...prev, key])}
+                      className="p-1 rounded hover:bg-rose-700 text-rose-100 cursor-pointer"
+                      title="Melding tijdelijk verbergen (komt terug zolang permanentie niet is overgenomen)"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <main className="flex-1 w-full px-6 py-6">
         {activeTab === 'dag' ? (
           <TeamPlanner
             tasks={tasks}
             wfhEntries={wfhEntries}
+            permanentie={selectedDayPermanentie}
+            permanentieConflict={selectedDayConflict}
+            onOpenPermanentieModal={handleOpenPermanentieModal}
             onAddTask={handleAddTaskTrigger}
             onEditTask={handleEditTaskTrigger}
             selectedDate={selectedDate}
@@ -538,11 +751,124 @@ export default function App() {
         : activeTab === 'week' ? <WeekOverview tasks={tasks} teamMembers={teamMembersState} selectedDate={selectedDate} setSelectedDate={setSelectedDate} onEditTask={handleEditTaskTrigger} onAddTask={handleAddTaskTrigger} />
         : activeTab === 'analytics' ? <PlannerCanvas tasks={tasks} teamMembers={teamMembersState} />
         : activeTab === 'archive' ? <ArchiveScreen tasks={tasks} teamMembers={teamMembersState} onEditTask={handleEditTaskTrigger} />
-        : session?.role === 'Superuser' ? <TeamSettingsScreen teamMembers={teamMembersState} tasks={tasks} onTriggerNotification={triggerNotification} />
+        : session?.role === 'Superuser' ? (
+          <TeamSettingsScreen
+            teamMembers={teamMembersState}
+            tasks={tasks}
+            rotations={rotations}
+            onRefreshMembers={fetchTeamMembers}
+            onRefreshRotations={fetchRotations}
+            onTriggerNotification={triggerNotification}
+          />
+        )
         : <div className="text-center mt-12">Geen toegang</div>}
       </main>
 
-      {isModalOpen && <NieuweTaakModal onClose={() => setIsModalOpen(false)} onSave={handleSaveTask} onDelete={handleDeleteTask} editingTask={editingTask} defaultDate={selectedDate} defaultTime={defaultTaskTime} defaultMemberId={defaultTaskMemberId} teamMembers={teamMembersState} isSuperuser={session?.role === 'Superuser'} currentUserId={session?.memberId || ''} tasks={tasks} />}
+      {isModalOpen && (
+        <NieuweTaakModal
+          onClose={() => setIsModalOpen(false)}
+          onSave={handleSaveTask}
+          onDelete={handleDeleteTask}
+          editingTask={editingTask}
+          defaultDate={selectedDate}
+          defaultTime={defaultTaskTime}
+          defaultMemberId={defaultTaskMemberId}
+          teamMembers={teamMembersState}
+          isSuperuser={session?.role === 'Superuser'}
+          currentUserId={session?.memberId || ''}
+          tasks={tasks}
+        />
+      )}
+
+      {/* MODAL VOOR PERMANENTIE WISSELEN / OVERNEMEN */}
+      {permModalDate && modalPermAssignment && (
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-slate-950 text-white flex items-center justify-center">
+                  <Shield className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">Permanentie beheren</h3>
+                  <p className="text-xs text-slate-500 font-medium">
+                    {permModalDate} ({modalPermAssignment.startTime}–{modalPermAssignment.endTime})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPermModalDate(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600">
+              Standaard ingepland volgens rotatie:{' '}
+              <strong className="text-slate-900">{modalOriginalMember?.name || 'Onbekend'}</strong>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold uppercase tracking-wider text-slate-500 block">
+                Wie vervult deze permanentie?
+              </label>
+              <select
+                value={permSelectedMemberId}
+                onChange={(e) => handlePermMemberSelectChange(e.target.value)}
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-slate-800 focus:outline-none focus:border-blue-500"
+              >
+                {teamMembersState.map((m) => (
+                  <option key={m.id} value={String(m.id)}>
+                    {m.name} ({m.initials}){String(m.id) === String(modalPermAssignment.originalMemberId) ? ' — Standaard' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold uppercase tracking-wider text-slate-500 block">
+                Nota op het planbord
+              </label>
+              <input
+                type="text"
+                placeholder="Bijv. Permanentie overgenomen van ..."
+                value={permNote}
+                onChange={(e) => setPermNote(e.target.value)}
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm font-medium text-slate-800 focus:outline-none focus:border-blue-500"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              {modalPermAssignment.isOverridden && (
+                <button
+                  type="button"
+                  onClick={() => handlePermMemberSelectChange(modalPermAssignment.originalMemberId)}
+                  className="mr-auto text-xs font-bold text-slate-500 hover:text-slate-800 cursor-pointer"
+                >
+                  Reset naar {modalOriginalMember?.name?.split(' ')[0]}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setPermModalDate(null)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+              >
+                Annuleren
+              </button>
+              <button
+                type="button"
+                onClick={handleSavePermanentieOverride}
+                disabled={savingPerm}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-950 hover:bg-slate-800 text-white cursor-pointer shadow-sm"
+              >
+                {savingPerm ? 'Opslaan...' : 'Opslaan'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
