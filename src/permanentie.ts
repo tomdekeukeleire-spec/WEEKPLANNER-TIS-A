@@ -175,6 +175,7 @@ export function getPermanentieConflictForDate(
   const assignment = getPermanentieForDate(dateStr, rotations, overrides);
   if (!assignment) return null;
 
+  // Alleen Afwezig, Verlof of Ziekte kan een conflict geven (gewone taken nooit)
   const leaveTasks = tasks.filter(
     (t) =>
       t.date === dateStr &&
@@ -188,43 +189,55 @@ export function getPermanentieConflictForDate(
   const permStart = parseTimeDec(assignment.startTime); // 16.0
   const permEnd = parseTimeDec(assignment.endTime);     // 16.5 of 17.0
 
-  // Check eerst of er een blok direct overlapt met 16:00-17:00 (volledige dag of namiddag)
-  const fullConflict = leaveTasks.find((t) => {
+  const member = teamMembers.find((m) => String(m.id) === String(assignment.assignedMemberId));
+  const memberName = member?.name || 'Onbekend teamlid';
+
+  // 1. Echt conflict: Afwezig/Verlof/Ziekte overlapt daadwerkelijk met 16:00-17:00 (vr 16:30)
+  const overlappingLeave = leaveTasks.find((t) => {
     const s = parseTimeDec(t.startTime);
     const e = parseTimeDec(t.endTime);
     return s < permEnd && e > permStart;
   });
 
-  const member = teamMembers.find((m) => String(m.id) === String(assignment.assignedMemberId));
-  const memberName = member?.name || 'Onbekend teamlid';
-
-  if (fullConflict) {
+  if (overlappingLeave) {
     return {
       date: dateStr,
       memberId: assignment.assignedMemberId,
       memberName,
       kind: 'FULL',
-      leaveDescription: fullConflict.description || fullConflict.subject || 'Afwezig',
+      leaveDescription: overlappingLeave.description || overlappingLeave.subject || 'Afwezig',
       startTime: assignment.startTime,
       endTime: assignment.endTime
     };
   }
 
-  // Anders is het een halve dag (bijv. 'H' uit Google Sheet staat standaard 08:00-12:00, maar kan namiddag zijn)
-  const halfConflict = leaveTasks[0];
-  return {
-    date: dateStr,
-    memberId: assignment.assignedMemberId,
-    memberName,
-    kind: 'HALF',
-    leaveDescription: halfConflict.description || 'Halve dag afwezig',
-    startTime: assignment.startTime,
-    endTime: assignment.endTime
-  };
+  // 2. Mogelijk conflict: ALLEEN als het een onbekende halve dag ('H') uit de Google Sheet is
+  // (Handmatig ingepland verlof zoals dokterbezoek 14:00-15:00 heeft wél bekende uren en geeft dus GEEN conflict!)
+  const sheetHalfDay = leaveTasks.find(
+    (t) =>
+      (t.description || '').toLowerCase().includes('halve dag') &&
+      (t.description || '').toLowerCase().includes('google sheet')
+  );
+
+  if (sheetHalfDay) {
+    return {
+      date: dateStr,
+      memberId: assignment.assignedMemberId,
+      memberName,
+      kind: 'HALF',
+      leaveDescription: sheetHalfDay.description || 'Halve dag afwezig (Google Sheet)',
+      startTime: assignment.startTime,
+      endTime: assignment.endTime
+    };
+  }
+
+  return null;
 }
 
+// Geeft de resterende werkdagen (vandaag t/m vrijdag) van de lopende week terug
 export function getCurrentWeekWeekdays(referenceDate?: Date): string[] {
   const now = referenceDate ? new Date(referenceDate.getTime()) : new Date();
+  const todayStr = toIsoDateStr(now);
   const day = now.getDay(); // 0=zo, 1=ma ...
   const diffToMonday = day === 0 ? -6 : 1 - day;
   const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diffToMonday);
@@ -233,7 +246,10 @@ export function getCurrentWeekWeekdays(referenceDate?: Date): string[] {
   for (let i = 0; i < 5; i++) {
     const d = new Date(monday.getTime());
     d.setDate(monday.getDate() + i);
-    days.push(toIsoDateStr(d));
+    const iso = toIsoDateStr(d);
+    if (iso >= todayStr) {
+      days.push(iso);
+    }
   }
   return days;
 }
