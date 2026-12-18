@@ -135,15 +135,14 @@ const [editingTask, setEditingTask] = useState<Task | null>(null);
 const [defaultTaskMemberId, setDefaultTaskMemberId] = useState('');
 const [defaultTaskTime, setDefaultTaskTime] = useState('08:00');
 const [notification, setNotification] = useState<string | null>(null);
+const [confirmLogoutOpen, setConfirmLogoutOpen] = useState(false);
 const notificationTimeoutRef = useRef<number | null>(null);
 
-// Permanentie wissel-modal state
 const [permModalDate, setPermModalDate] = useState<string | null>(null);
 const [permSelectedMemberId, setPermSelectedMemberId] = useState('');
 const [permNote, setPermNote] = useState('');
 const [savingPerm, setSavingPerm] = useState(false);
 
-// Tijdelijk wegklikken van lopende-week-conflictmelding
 const [dismissedConflictKeys, setDismissedConflictKeys] = useState<string[]>([]);
 
 const triggerNotification = (msg: string) => {
@@ -192,7 +191,6 @@ useEffect(() => {
 fetchTeamMembers();
 }, []);
 
-// Sync Google Session
 useEffect(() => {
 if (loadingMembers) return;
 
@@ -254,7 +252,6 @@ return () => subscription.unsubscribe();
 
 }, [teamMembersState, loadingMembers]);
 
-// Tasks + Work From Home + Permanentie Sync
 useEffect(() => {
 if (!session) return;
 
@@ -394,7 +391,8 @@ try {
 
 };
 
-const handleLogout = async () => {
+const handleConfirmLogout = async () => {
+setConfirmLogoutOpen(false);
 await supabase.auth.signOut();
 setSession(null);
 setTasks([]);
@@ -446,6 +444,7 @@ if (isLeaveOrSickness && !taskPayload.id) {
   if (conflicts.length > 0) {
     const conflictIds = conflicts.map(c => c.id);
     setTasks(prev => prev.map(t => conflictIds.includes(t.id) ? { ...t, status: 'cancelled' as any } : t));
+
     const { error } = await supabase.from('tasks').update({ status: 'cancelled' }).in('id', conflictIds);
     if (error) triggerNotification(`Database fout (Annuleren): ${error.message}`);
   }
@@ -613,6 +612,7 @@ const targetTask = tasks.find(t => t.id === taskId);
 const original = [...tasks];
 
 setTasks(prev => prev.filter(t => t.id !== taskId));
+
 const { error } = await supabase.from('tasks').delete().eq('id', taskId);
 
 if (error) {
@@ -689,21 +689,21 @@ return (
 
 )}
 
-  <header className="h-18 bg-slate-950 text-white border-b border-slate-800 px-6 flex items-center shadow-sm shrink-0 z-40 justify-between">
-    <div className="flex items-center gap-4">
+  <header className="h-16 bg-slate-950 text-white border-b border-slate-800 px-6 flex items-center shadow-sm shrink-0 z-40 justify-between">
+    <div className="flex items-center gap-3.5">
       <TvhLogo className="h-8" />
       <div>
-        <p className="text-[10px] text-slate-400 font-bold uppercase tracking-[0.16em] leading-none">Weekplanner</p>
-        <h1 className="text-lg font-extrabold text-white tracking-tight mt-0.5">Task Canvas</h1>
+        <p className="text-[10px] text-slate-400 font-bold uppercase tracking-[0.14em] leading-none">Weekplanner</p>
+        <h1 className="text-base font-extrabold text-white tracking-tight mt-0.5">Task Canvas</h1>
       </div>
     </div>
 
     <div className="flex items-center gap-3">
-      <div className="bg-slate-900 p-1 rounded-xl border border-slate-800 flex items-center">
+      <nav className="bg-slate-900 p-1 rounded-xl border border-slate-800 flex items-center">
         <button
           onClick={() => setActiveTab('dag')}
-          className={`flex items-center gap-1.5 px-4 py-2 text-xs font-bold uppercase rounded-lg transition-colors cursor-pointer ${
-            activeTab === 'dag' ? 'bg-[#E30613] text-white shadow-sm' : 'text-slate-300 hover:text-white'
+          className={`flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold uppercase rounded-lg transition cursor-pointer ${
+            activeTab === 'dag' ? 'bg-[#E30613] text-white shadow-xs' : 'text-slate-300 hover:text-white'
           }`}
         >
           <CalendarDays className="w-4 h-4" />
@@ -711,8 +711,8 @@ return (
         </button>
         <button
           onClick={() => setActiveTab('week')}
-          className={`flex items-center gap-1.5 px-4 py-2 text-xs font-bold uppercase rounded-lg transition-colors cursor-pointer ${
-            activeTab === 'week' ? 'bg-[#E30613] text-white shadow-sm' : 'text-slate-300 hover:text-white'
+          className={`flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold uppercase rounded-lg transition cursor-pointer ${
+            activeTab === 'week' ? 'bg-[#E30613] text-white shadow-xs' : 'text-slate-300 hover:text-white'
           }`}
         >
           <CalendarRange className="w-4 h-4" />
@@ -720,8 +720,8 @@ return (
         </button>
         <button
           onClick={() => setActiveTab('archive')}
-          className={`flex items-center gap-1.5 px-4 py-2 text-xs font-bold uppercase rounded-lg transition-colors cursor-pointer ${
-            activeTab === 'archive' ? 'bg-[#E30613] text-white shadow-sm' : 'text-slate-300 hover:text-white'
+          className={`flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold uppercase rounded-lg transition cursor-pointer ${
+            activeTab === 'archive' ? 'bg-[#E30613] text-white shadow-xs' : 'text-slate-300 hover:text-white'
           }`}
         >
           <Archive className="w-4 h-4" />
@@ -730,18 +730,19 @@ return (
         {session?.role === 'Superuser' && (
           <button
             onClick={() => setActiveTab('settings')}
-            className={`flex items-center gap-1.5 px-4 py-2 text-xs font-bold uppercase rounded-lg transition-colors cursor-pointer ${
-              activeTab === 'settings' ? 'bg-[#E30613] text-white shadow-sm' : 'text-slate-300 hover:text-white'
+            className={`flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold uppercase rounded-lg transition cursor-pointer ${
+              activeTab === 'settings' ? 'bg-[#E30613] text-white shadow-xs' : 'text-slate-300 hover:text-white'
             }`}
           >
             <Settings className="w-4 h-4" />
             <span>Instellingen</span>
           </button>
         )}
-      </div>
+      </nav>
+
       <button
-        onClick={handleLogout}
-        className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+        onClick={() => setConfirmLogoutOpen(true)}
+        className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
         title="Afmelden"
       >
         <LogOut className="w-4 h-4" />
@@ -750,7 +751,7 @@ return (
   </header>
 
   {currentWeekConflicts.length > 0 && (
-    <div className="bg-[#E30613] text-white px-6 py-3 shadow-md z-30">
+    <div className="bg-[#E30613] text-white px-6 py-2.5 shadow-md z-30">
       <div className="max-w-7xl mx-auto flex flex-col gap-2">
         {currentWeekConflicts.map((conf) => {
           const key = `${conf.date}-${conf.memberId}`;
@@ -853,8 +854,33 @@ return (
     />
   )}
 
+  {confirmLogoutOpen && (
+    <div className="fixed inset-0 bg-slate-950/50 backdrop-blur-[2px] z-50 flex items-center justify-center p-4">
+      <div className="bg-white border border-slate-200 rounded-2xl max-w-sm w-full p-6 shadow-2xl space-y-4">
+        <h3 className="text-base font-bold text-slate-900">Afmelden</h3>
+        <p className="text-xs text-slate-600">Weet u zeker dat u wilt afmelden uit de Weekplanner?</p>
+        <div className="flex justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={() => setConfirmLogoutOpen(false)}
+            className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+          >
+            Annuleren
+          </button>
+          <button
+            type="button"
+            onClick={handleConfirmLogout}
+            className="px-4 py-2 rounded-xl text-xs font-bold bg-[#E30613] hover:bg-[#B8040F] text-white cursor-pointer"
+          >
+            Afmelden
+          </button>
+        </div>
+      </div>
+    </div>
+  )}
+
   {permModalDate && modalPermAssignment && (
-    <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 bg-slate-950/50 backdrop-blur-[2px] z-50 flex items-center justify-center p-4">
       <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -933,7 +959,7 @@ return (
             type="button"
             onClick={handleSavePermanentieOverride}
             disabled={savingPerm}
-            className="px-4 py-2 rounded-xl text-xs font-bold bg-[#E30613] hover:bg-[#B8040F] text-white cursor-pointer shadow-sm"
+            className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-950 hover:bg-slate-800 text-white cursor-pointer shadow-sm"
           >
             {savingPerm ? 'Opslaan...' : 'Opslaan'}
           </button>
