@@ -11,7 +11,7 @@ TVH merkblok voor de Weekplanner.
 
 Probeert eerst /tvh-logo.svg uit de public/-map te laden; bij een fout
 
-(of ontbrekend bestand) valt het component veilig terug op de ingebouwde SVG.
+valt het component veilig terug op de ingebouwde SVG.
 */
 export default function TvhLogo({ className = 'h-8 w-auto' }: TvhLogoProps) {
 const [useFallbackSvg, setUseFallbackSvg] = useState(false);
@@ -30,24 +30,15 @@ src="/tvh-logo.svg"
 alt="TVH"
 className="h-6 w-auto object-contain"
 onError={() => {
-try {
 setUseFallbackSvg(true);
-} catch {
-// Veilig negeren bij unmount
-}
 }}
 />
 ) : (
 
-{/* Schuine TVH letters /}
 
-{/ Heftruck-contour /}
 
-{/ Wielen /}
 
-{/ Mast / L /}
 
-{/ Registered symbool */}
 
 
 R
