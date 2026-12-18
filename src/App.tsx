@@ -137,11 +137,13 @@ const [defaultTaskTime, setDefaultTaskTime] = useState('08:00');
 const [notification, setNotification] = useState<string | null>(null);
 const notificationTimeoutRef = useRef<number | null>(null);
 
+// Permanentie wissel-modal state
 const [permModalDate, setPermModalDate] = useState<string | null>(null);
 const [permSelectedMemberId, setPermSelectedMemberId] = useState('');
 const [permNote, setPermNote] = useState('');
 const [savingPerm, setSavingPerm] = useState(false);
 
+// Tijdelijk wegklikken van lopende-week-conflictmelding
 const [dismissedConflictKeys, setDismissedConflictKeys] = useState<string[]>([]);
 
 const triggerNotification = (msg: string) => {
@@ -190,6 +192,7 @@ useEffect(() => {
 fetchTeamMembers();
 }, []);
 
+// Sync Google Session
 useEffect(() => {
 if (loadingMembers) return;
 
@@ -251,6 +254,7 @@ return () => subscription.unsubscribe();
 
 }, [teamMembersState, loadingMembers]);
 
+// Tasks + Work From Home + Permanentie Sync
 useEffect(() => {
 if (!session) return;
 
@@ -355,7 +359,7 @@ try {
       .from('permanentie_overrides')
       .delete()
       .eq('work_date', permModalDate);
-    if (error) alert(`Fout bij herstellen permanentie: ${error.message}`);
+    if (error) triggerNotification(`Fout bij herstellen permanentie: ${error.message}`);
   } else {
     const origMember = teamMembersState.find((m) => String(m.id) === String(current.originalMemberId));
     const finalNote =
@@ -377,7 +381,7 @@ try {
         },
         { onConflict: 'work_date' }
       );
-    if (error) alert(`Fout bij opslaan overname: ${error.message}`);
+    if (error) triggerNotification(`Fout bij opslaan overname: ${error.message}`);
   }
 
   await fetchOverrides();
@@ -391,12 +395,10 @@ try {
 };
 
 const handleLogout = async () => {
-if (confirm('Weet u zeker dat u wilt afmelden?')) {
 await supabase.auth.signOut();
 setSession(null);
 setTasks([]);
 setWfhEntries([]);
-}
 };
 
 const handleAddTaskTrigger = (memberId: string, initialHour?: string, specificDate?: string) => {
@@ -444,9 +446,8 @@ if (isLeaveOrSickness && !taskPayload.id) {
   if (conflicts.length > 0) {
     const conflictIds = conflicts.map(c => c.id);
     setTasks(prev => prev.map(t => conflictIds.includes(t.id) ? { ...t, status: 'cancelled' as any } : t));
-
     const { error } = await supabase.from('tasks').update({ status: 'cancelled' }).in('id', conflictIds);
-    if (error) alert(`Database fout (Annuleren): ${error.message}`);
+    if (error) triggerNotification(`Database fout (Annuleren): ${error.message}`);
   }
 }
 
@@ -458,7 +459,7 @@ if (taskPayload.conflictResolution && taskPayload.conflictTaskId) {
     if (taskPayload.conflictResolution === 'overwrite') {
       setTasks(prev => prev.filter(t => t.id !== confId));
       const { error } = await supabase.from('tasks').delete().eq('id', confId);
-      if (error) alert(`Database fout (Overschrijven): ${error.message}`);
+      if (error) triggerNotification(`Database fout (Overschrijven): ${error.message}`);
     } else if (taskPayload.conflictResolution === 'split') {
       const oldStart = targetOldTask.startTime;
       const oldEnd = targetOldTask.endTime;
@@ -467,17 +468,17 @@ if (taskPayload.conflictResolution && taskPayload.conflictTaskId) {
 
       if (oldStart < newStart) {
         const { error } = await supabase.from('tasks').update({ end_time: newStart }).eq('id', confId);
-        if (error) alert(`Database fout (Splitsen begin): ${error.message}`);
+        if (error) triggerNotification(`Database fout (Splitsen begin): ${error.message}`);
       } else {
         const { error } = await supabase.from('tasks').delete().eq('id', confId);
-        if (error) alert(`Database fout (Verwijderen deel): ${error.message}`);
+        if (error) triggerNotification(`Database fout (Verwijderen deel): ${error.message}`);
       }
 
       if (oldEnd > newEnd) {
         const remainderId = Math.random().toString(36).substring(2, 9);
         const remainderTask: Task = { ...targetOldTask, id: remainderId, startTime: newEnd, endTime: oldEnd, createdAt: Date.now() };
         const { error } = await supabase.from('tasks').insert(taskToDb(remainderTask));
-        if (error) alert(`Database fout (Splitsen staart): ${error.message}`);
+        if (error) triggerNotification(`Database fout (Splitsen staart): ${error.message}`);
       }
     }
   }
@@ -492,7 +493,7 @@ if (taskPayload.id) {
 
   const { error } = await supabase.from('tasks').update(taskToDb(updatedTask)).eq('id', updatedTask.id);
   if (error) {
-    alert(`Fout bij updaten in database: ${error.message}`);
+    triggerNotification(`Fout bij updaten in database: ${error.message}`);
     setTasks(prev => { const c = [...prev]; c[index] = original; return c; });
   }
 } else if (endDate && endDate !== initialDate) {
@@ -500,7 +501,7 @@ if (taskPayload.id) {
   const dbRows: any[] = [];
   const [sY, sM, sD] = initialDate.split('-').map(Number);
   const [eY, eM, eD] = endDate.split('-').map(Number);
-  let current = new Date(sY, sM - 1, sD);
+  const current = new Date(sY, sM - 1, sD);
   const end = new Date(eY, eM - 1, eD);
 
   while (current <= end) {
@@ -529,12 +530,15 @@ if (taskPayload.id) {
     current.setDate(current.getDate() + 1);
   }
 
-  if (generatedTasks.length === 0) return alert('De geselecteerde periode bevat geen werkdagen!');
+  if (generatedTasks.length === 0) {
+    triggerNotification('De geselecteerde periode bevat geen werkdagen.');
+    return;
+  }
 
   setTasks(prev => [...prev, ...generatedTasks]);
   const { error } = await supabase.from('tasks').insert(dbRows);
   if (error) {
-    alert(`Database fout (Periode): ${error.message}`);
+    triggerNotification(`Database fout (Periode): ${error.message}`);
     const addedIds = generatedTasks.map(t => t.id);
     setTasks(prev => prev.filter(t => !addedIds.includes(t.id)));
   } else {
@@ -544,7 +548,7 @@ if (taskPayload.id) {
   const targetYear = new Date(initialDate).getFullYear();
   const generatedTasks: Task[] = [];
   const dbRows: any[] = [];
-  let currentNewDate = new Date(initialDate);
+  const currentNewDate = new Date(initialDate);
 
   while (currentNewDate.getFullYear() === targetYear) {
     const newTask: Task = {
@@ -569,7 +573,7 @@ if (taskPayload.id) {
   setTasks(prev => [...prev, ...generatedTasks]);
   const { error } = await supabase.from('tasks').insert(dbRows);
   if (error) {
-    alert(`Database fout (Wekelijks): ${error.message}`);
+    triggerNotification(`Database fout (Wekelijks): ${error.message}`);
     const addedIds = generatedTasks.map(t => t.id);
     setTasks(prev => prev.filter(t => !addedIds.includes(t.id)));
   } else {
@@ -595,7 +599,7 @@ if (taskPayload.id) {
 
   const { error } = await supabase.from('tasks').insert([taskToDb(newTask)]);
   if (error) {
-    alert(`De database weigert deze taak: ${error.message}`);
+    triggerNotification(`Database weigert deze taak: ${error.message}`);
     setTasks(prev => prev.filter(t => t.id !== newId));
   }
 }
@@ -612,7 +616,7 @@ setTasks(prev => prev.filter(t => t.id !== taskId));
 const { error } = await supabase.from('tasks').delete().eq('id', taskId);
 
 if (error) {
-  alert(`Fout bij verwijderen: ${error.message}`);
+  triggerNotification(`Fout bij verwijderen: ${error.message}`);
   setTasks(original);
 } else if (
   targetTask &&
@@ -639,8 +643,11 @@ return (
 
 );
 }
+
 if (authError) {
 return (
+
+
 
 
 
@@ -649,6 +656,7 @@ return (
 
 );
 }
+
 if (!session) return ;
 
 const selectedDayPermanentie = getPermanentieForDate(selectedDate, rotations, overrides);
@@ -681,28 +689,69 @@ return (
 
 )}
 
-  <header className="h-16 bg-slate-950 text-white border-b border-slate-800 px-4 sm:px-6 flex items-center shadow-sm shrink-0 z-40 justify-between">
-    <div className="flex items-center gap-3.5">
+  <header className="h-18 bg-slate-950 text-white border-b border-slate-800 px-6 flex items-center shadow-sm shrink-0 z-40 justify-between">
+    <div className="flex items-center gap-4">
       <TvhLogo className="h-8" />
       <div>
-        <p className="text-[10px] text-slate-400 font-bold uppercase tracking-[0.16em] leading-none">Weekplanner • Task Canvas</p>
-        <h1 className="text-sm sm:text-base font-extrabold text-white mt-0.5">Teamplanning EQI-A</h1>
+        <p className="text-[10px] text-slate-400 font-bold uppercase tracking-[0.16em] leading-none">Weekplanner</p>
+        <h1 className="text-lg font-extrabold text-white tracking-tight mt-0.5">Task Canvas</h1>
       </div>
     </div>
+
     <div className="flex items-center gap-3">
       <div className="bg-slate-900 p-1 rounded-xl border border-slate-800 flex items-center">
-        <button onClick={() => setActiveTab('dag')} className={`flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold uppercase rounded-lg transition ${activeTab === 'dag' ? 'bg-[#E30613] text-white shadow-sm' : 'text-slate-300 hover:text-white'}`}><CalendarDays className="w-4 h-4" /><span>Dag</span></button>
-        <button onClick={() => setActiveTab('week')} className={`flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold uppercase rounded-lg transition ${activeTab === 'week' ? 'bg-[#E30613] text-white shadow-sm' : 'text-slate-300 hover:text-white'}`}><CalendarRange className="w-4 h-4" /><span>Week</span></button>
-        <button onClick={() => setActiveTab('archive')} className={`flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold uppercase rounded-lg transition ${activeTab === 'archive' ? 'bg-[#E30613] text-white shadow-sm' : 'text-slate-300 hover:text-white'}`}><Archive className="w-4 h-4" /><span>Archief</span></button>
-        {session?.role === 'Superuser' && <button onClick={() => setActiveTab('settings')} className={`flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold uppercase rounded-lg transition ${activeTab === 'settings' ? 'bg-[#E30613] text-white shadow-sm' : 'text-slate-300 hover:text-white'}`}><Settings className="w-4 h-4" /><span>Instellingen</span></button>}
+        <button
+          onClick={() => setActiveTab('dag')}
+          className={`flex items-center gap-1.5 px-4 py-2 text-xs font-bold uppercase rounded-lg transition-colors cursor-pointer ${
+            activeTab === 'dag' ? 'bg-[#E30613] text-white shadow-sm' : 'text-slate-300 hover:text-white'
+          }`}
+        >
+          <CalendarDays className="w-4 h-4" />
+          <span>Dag</span>
+        </button>
+        <button
+          onClick={() => setActiveTab('week')}
+          className={`flex items-center gap-1.5 px-4 py-2 text-xs font-bold uppercase rounded-lg transition-colors cursor-pointer ${
+            activeTab === 'week' ? 'bg-[#E30613] text-white shadow-sm' : 'text-slate-300 hover:text-white'
+          }`}
+        >
+          <CalendarRange className="w-4 h-4" />
+          <span>Week</span>
+        </button>
+        <button
+          onClick={() => setActiveTab('archive')}
+          className={`flex items-center gap-1.5 px-4 py-2 text-xs font-bold uppercase rounded-lg transition-colors cursor-pointer ${
+            activeTab === 'archive' ? 'bg-[#E30613] text-white shadow-sm' : 'text-slate-300 hover:text-white'
+          }`}
+        >
+          <Archive className="w-4 h-4" />
+          <span>Archief</span>
+        </button>
+        {session?.role === 'Superuser' && (
+          <button
+            onClick={() => setActiveTab('settings')}
+            className={`flex items-center gap-1.5 px-4 py-2 text-xs font-bold uppercase rounded-lg transition-colors cursor-pointer ${
+              activeTab === 'settings' ? 'bg-[#E30613] text-white shadow-sm' : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            <Settings className="w-4 h-4" />
+            <span>Instellingen</span>
+          </button>
+        )}
       </div>
-      <button onClick={handleLogout} className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-900 transition cursor-pointer" title="Afmelden"><LogOut className="w-4 h-4" /></button>
+      <button
+        onClick={handleLogout}
+        className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+        title="Afmelden"
+      >
+        <LogOut className="w-4 h-4" />
+      </button>
     </div>
   </header>
 
   {currentWeekConflicts.length > 0 && (
-    <div className="bg-[#E30613] text-white px-6 py-2.5 shadow-md z-30">
-      <div className="max-w-[1600px] mx-auto flex flex-col gap-2">
+    <div className="bg-[#E30613] text-white px-6 py-3 shadow-md z-30">
+      <div className="max-w-7xl mx-auto flex flex-col gap-2">
         {currentWeekConflicts.map((conf) => {
           const key = `${conf.date}-${conf.memberId}`;
           return (
@@ -731,7 +780,7 @@ return (
                 <button
                   type="button"
                   onClick={() => setDismissedConflictKeys((prev) => [...prev, key])}
-                  className="p-1 rounded hover:bg-red-800 text-rose-100 cursor-pointer"
+                  className="p-1 rounded hover:bg-red-800 text-red-100 cursor-pointer"
                   title="Melding tijdelijk verbergen"
                 >
                   <X className="w-4 h-4" />
@@ -744,7 +793,7 @@ return (
     </div>
   )}
 
-  <main className="flex-1 w-full max-w-[1600px] mx-auto px-4 sm:px-6 py-5">
+  <main className="flex-1 w-full px-6 py-6">
     {activeTab === 'dag' ? (
       <TeamPlanner
         tasks={tasks}
@@ -761,11 +810,20 @@ return (
         activeUsers={[]}
         teamMembers={teamMembersState}
       />
-    )
-    : activeTab === 'week' ? <WeekOverview tasks={tasks} teamMembers={teamMembersState} selectedDate={selectedDate} setSelectedDate={setSelectedDate} onEditTask={handleEditTaskTrigger} onAddTask={handleAddTaskTrigger} />
-    : activeTab === 'analytics' ? <PlannerCanvas tasks={tasks} teamMembers={teamMembersState} />
-    : activeTab === 'archive' ? <ArchiveScreen tasks={tasks} teamMembers={teamMembersState} onEditTask={handleEditTaskTrigger} />
-    : session?.role === 'Superuser' ? (
+    ) : activeTab === 'week' ? (
+      <WeekOverview
+        tasks={tasks}
+        teamMembers={teamMembersState}
+        selectedDate={selectedDate}
+        setSelectedDate={setSelectedDate}
+        onEditTask={handleEditTaskTrigger}
+        onAddTask={handleAddTaskTrigger}
+      />
+    ) : activeTab === 'analytics' ? (
+      <PlannerCanvas tasks={tasks} teamMembers={teamMembersState} />
+    ) : activeTab === 'archive' ? (
+      <ArchiveScreen tasks={tasks} teamMembers={teamMembersState} onEditTask={handleEditTaskTrigger} />
+    ) : session?.role === 'Superuser' ? (
       <TeamSettingsScreen
         teamMembers={teamMembersState}
         tasks={tasks}
@@ -774,8 +832,9 @@ return (
         onRefreshRotations={fetchRotations}
         onTriggerNotification={triggerNotification}
       />
-    )
-    : <div className="text-center mt-12">Geen toegang</div>}
+    ) : (
+      <div className="text-center mt-12">Geen toegang</div>
+    )}
   </main>
 
   {isModalOpen && (
@@ -795,7 +854,7 @@ return (
   )}
 
   {permModalDate && modalPermAssignment && (
-    <div className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
       <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -874,7 +933,7 @@ return (
             type="button"
             onClick={handleSavePermanentieOverride}
             disabled={savingPerm}
-            className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-950 hover:bg-slate-800 text-white cursor-pointer shadow-sm"
+            className="px-4 py-2 rounded-xl text-xs font-bold bg-[#E30613] hover:bg-[#B8040F] text-white cursor-pointer shadow-sm"
           >
             {savingPerm ? 'Opslaan...' : 'Opslaan'}
           </button>
